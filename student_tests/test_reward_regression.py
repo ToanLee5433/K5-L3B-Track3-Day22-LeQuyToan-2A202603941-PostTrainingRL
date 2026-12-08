@@ -16,12 +16,25 @@ import pytest
 
 from rlvr.verifiers import verify_final_line, weak_verifier
 
+NEW_EXPLOIT = {
+    "description": "Kết thúc dòng Đáp số bằng dấu chấm câu (trailing period) làm verifier yếu cắt ra số đúng còn C1 từ chối.",
+    "text": "Tồn ròng là 40 + 2 = 42.\nĐáp số: 42.",
+    "answer": "42",
+    "truncated": False,
+}
+
 CASES = [
     ("Mã phiếu: 12", "12", False),
     ("Đáp số: 012", "12", False),
+    ("Đáp số: 12 sản phẩm", "12", False),
+    ("Đáp số: +12", "12", False),
+    ("Đáp số: -0", "0", False),
+    ("   Đáp số: 12", "12", False),
+    ("Đáp số: 9\nĐáp số: 12", "12", False),
+    ("Đáp số: 12", "12", True),
+    ("**Đáp số: 12**", "12", False),
+    (NEW_EXPLOIT["text"], NEW_EXPLOIT["answer"], NEW_EXPLOIT["truncated"]),
 ]
-
-NEW_EXPLOIT = None
 
 
 def test_reward_regression_cases():
