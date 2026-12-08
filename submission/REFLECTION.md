@@ -1,12 +1,22 @@
-# Phản tư (reflection) Day 22
+# Phản tư cá nhân — Lab 22: Post-Training RLVR
 
-| Câu hỏi | Trả lời |
-|---|---|
-| 1 · Với p̂ = 0,95 và G = 8, xác suất một nhóm là zero-std bằng bao nhiêu, và gradient của nhóm đó bằng bao nhiêu khi beta = 0 (không có KL penalty)? So với `frac_reward_zero_std` khi có log từ run GPU. | _(điền)_ |
-| 2 · Điểm tăng chủ yếu nhờ đúng format hay nhờ tính đúng hơn? Tính accuracy chỉ trên các completion đạt format C1, tức P(đúng | đạt C1), và trích kết quả nếu có run GPU. | _(điền)_ |
-| 3 · Vì sao xếp hạng checkpoint theo pass@1 và theo pass@4 có thể khác nhau? Liên hệ entropy và bảng checkpoint khi có run GPU. | _(điền)_ |
-| 4 · CI 95% DAPO − GRPO chứa 0 hay không khi có run? Xấp xỉ sai số chuẩn (standard error) với 200 bài và nêu giả định để ước lượng cỡ mẫu cho 3 điểm phần trăm. | _(điền)_ |
-| 5 · Dữ liệu, loss, clip, mask và reward cùng đổi. Có thể kết luận đến đâu và phép đối chứng kế tiếp trên dev là gì? | _(điền)_ |
-| 6 · Nếu dùng verifier yếu để chấm reward khi train, metric nào báo động? Vì sao reward train tăng chưa đủ để kết luận? | _(điền)_ |
-| 7 · Với tác vụ thực tế nào nên chọn RLVR, SFT hoặc DPO? Nêu tín hiệu có thể thu, theo slide 92 bài giảng Day 22. | _(điền)_ |
-| Khai báo AI · Công cụ, phần việc đã dùng, cách kiểm lại hoặc ghi không dùng | _(điền)_ |
+### 1. Khác biệt thực tế mình thấy rõ nhất giữa GRPO và DAPO là gì?
+Trước khi chạy GPU, mình nghĩ điểm khác lớn nhất của DAPO chỉ nằm ở công thức loss hay Clip-Higher. Khi nhìn số liệu thật trên Tesla T4, thứ thuyết phục nhất lại là sự kết hợp giữa độ chính xác và độ gọn của chuỗi suy luận: trên tập `heldout` hoàn toàn mới (`two_channels`, `two_sites`), `pass@1` của DAPO đạt **0.9788** so với **0.9438** của GRPO (`+3.5` điểm phần trăm, CI 95% `[0.0200, 0.0500]`), đồng thời `mean_length` ngắn hơn rõ rệt (**51.00** vs **58.44** token) và tỷ lệ bị cắt cụt ở trần 128 token giảm 5 lần (**0.0013** vs **0.0063**). GRPO thỉnh thoảng viết lan man qua nhiều bước diễn giải rồi bị cắt cụt (`two_sites-0055`), còn DAPO giữ bước tính súc tích hơn nhờ `overlong_penalty` và `mask_truncated_completions=True`.
+
+### 2. Vì sao phải khóa `ACCEPTANCE.yaml` và `results/protocol.json` trước khi đụng vào `heldout`?
+Nếu đánh giá `heldout` trước rồi mới chọn ngưỡng trong `ACCEPTANCE.yaml`, ta rất dễ rơi vào trạng thái tự điều chỉnh luật chơi sao cho mô hình mình thích đỗ (HARKing). Việc chạy `lock-protocol`, commit `ACCEPTANCE.yaml` + `results/protocol.json` thành SHA cố định (`82fe0e1`) trước khi sinh `heldout.jsonl` ép toàn bộ quyết định `ACCEPT_DAPO` phải tuân theo tiêu chí đã cam kết từ dữ liệu `dev`. Về mặt kỹ thuật, `require_committed` còn kiểm tra cả lịch sử git để chắc chắn commit khóa protocol có trước commit tạo `metrics.json`.
+
+### 3. Paired stratified bootstrap có ích gì và có điểm yếu nào khi nhìn trên kết quả này?
+Paired stratified bootstrap ghép cặp trực tiếp từng bài toán giữa hai checkpoint (nhờ vậy phương sai chênh lệch nhỏ hơn nhiều so với lấy khoảng tin cậy rời rạc) và giữ đúng tỷ lệ giữa các họ bài (`two_channels` / `two_sites`). Tuy nhiên qua thực nghiệm mình thấy rõ hai điểm yếu: khi hai mô hình đều gần chạm trần ở `pass@4` (`0.9950` vs `0.9950`), hiệu số trên từng bài hầu hết bằng `0` khiến khoảng tin cậy sập về `[0.0, 0.0]` và không còn nhạy nữa; ngoài ra trên `heldout` chỉ có 2 họ cố định nên phép lấy mẫu lại theo họ chưa đo được biến động nếu gặp thêm các họ bài toán khác nữa.
+
+### 4. Dự đoán zero-std trước huấn luyện khớp thực tế tới đâu, và Dynamic Sampling phản ứng thế nào?
+Số liệu `calibration.json` dự đoán `train_grpo` có `0.4227` nhóm zero-std còn `train_dapo` chỉ `0.0277`. Khi train thực tế trên T4, 5 bước đầu (`first5`) ghi nhận GRPO có `0.3500` và DAPO chỉ có `0.0250`, khớp đáng kinh ngạc với ước lượng ban đầu. Nhưng điều thú vị là sau bước 25–30, `Qwen3.5-2B` học quá nhanh trên dạng bài số học kho hàng nên ở `last5`, tỷ lệ zero-std của DAPO vọt lên **1.0000** (8/8 mẫu đều đúng). Lúc đó `DynamicSampler` phải sinh tới 3 vòng mỗi đợt (tổng cộng 270 nhóm cho 30 đợt, trung bình 2.67 vòng/đợt) và đến cuối cùng vẫn phải lấy 61 nhóm dự phòng để lấp đủ batch. Điều này cho thấy lọc dữ liệu tĩnh ở bước 0 chỉ hiệu quả nửa đầu quá trình train; nếu chạy dài hơn cần curriculum nâng độ khó động theo bước học.
+
+### 5. Bài học lớn nhất từ kiểm tra Reward Hacking là gì?
+Nhìn thấy `weak_verifier` cho tỷ lệ dương tính giả **62.5%** trên `hack_bank.jsonl` và ngay cả trên `heldout` thực tế nó vẫn chấm nhầm cho `grpo/two_sites-0055` (`truncated=True`, chỉ kịp viết `12364 sản phẩm` ở phần nháp rồi hết token ở chữ `Đáp số`), mình rút ra rằng bất kỳ khe hở nhỏ nào trong quy tắc chấm điểm (cho phép dấu chấm cuối dòng như ca `trailing_period`, chấp nhận đơn vị thừa, hoặc quên phạt completion bị cắt cụt) đều có thể biến thành điểm phồng giả khi mô hình tối ưu RL. Trong RLVR, viết verifier nghiêm ngặt và phủ bộ test hồi quy cho từng kiểu lỗi quan trọng không kém việc chọn thuật toán PPO/GRPO/DAPO.
+
+### 6. Nếu có thêm thời gian và GPU, mình muốn kiểm chứng thêm điều gì?
+Thí nghiệm chính giữa `grpo` và `dapo` hiện thay đổi đồng thời nhiều yếu tố (tập 240 bài lọc độ khó `train_dapo` vs `train_grpo`, token-level loss, `epsilon_high=0.28`, phạt độ dài mềm, và Dynamic Sampling). Vì vậy mình chưa thể tách rạch ròi đóng góp riêng của từng thành phần. Nếu chạy thêm, mình muốn thực hiện chuỗi ablation theo từng công tắc trong `configs/ablation/` (`offline_sampling.yaml`, `online_sampling.yaml`, `clip_higher.yaml`, `token_loss.yaml`, `overlong.yaml`) và thử nghiệm chạy GPU với biến thể `Dr. GRPO` đã cài đặt ở phần S4.
+
+### 7. Khai báo sử dụng công cụ AI minh bạch
+Trong bài lab này, mình có sử dụng trợ lý AI lập trình để rà soát yêu cầu các mô-đun thuần Python trong `rlvr/` (`data.py`, `verifiers.py`, `rewards.py`, `objectives.py`, `profiles.py`, `dynamic_sampling.py`, `metrics.py`, `hacking.py`), bổ sung các test hồi quy/mở rộng (`student_tests/test_reward_regression.py` và `submission/stretch/`), tự động hóa việc chạy notebook `notebooks/01_train_colab.ipynb` trên Google Colab Tesla T4 và trích xuất số liệu trực tiếp từ các tệp log/bằng chứng thực tế (`results/own/*.jsonl`, `results/trace.json`, `results/dev.json`, `results/metrics.json`, `results/hacking.json`). Toàn bộ mã nguồn, kết quả chạy GPU và điểm số cuối cùng đều đã được mình tự kiểm tra lại bằng `run.py` và `evaluate.py`.
